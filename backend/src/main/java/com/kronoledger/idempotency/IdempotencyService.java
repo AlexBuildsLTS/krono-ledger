@@ -10,6 +10,11 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
+/**
+ * Provides atomic per-tenant idempotency locking and response replay backed by PostgreSQL.
+ * Concurrent retries on the same key serialize on the unique index insert until the first
+ * transaction commits and records the completed response.
+ */
 @Service
 public class IdempotencyService {
 
@@ -61,22 +66,23 @@ public class IdempotencyService {
         }
 
         ExistingRecord existing = jdbcClient.sql("""
-                SELECT request_hash, status, response_body::text AS response_body_text
+                SELECT request_path, request_hash, status, response_body::text AS response_body_text
                 FROM idempotency_keys
                 WHERE tenant_id = :tenantId AND idempotency_key = :key
                 """)
                 .param("tenantId", tenantId)
                 .param("key", idempotencyKey)
                 .query((rs, rowNum) -> new ExistingRecord(
+                        rs.getString("request_path"),
                         rs.getString("request_hash").trim(),
                         rs.getString("status"),
                         rs.getString("response_body_text")
                 ))
                 .single();
 
-        if (!existing.requestHash().equals(requestHash)) {
+        if (!existing.requestPath().equals(requestPath) || !existing.requestHash().equals(requestHash)) {
             throw new DomainException.IdempotencyPayloadMismatch(
-                    "Idempotency-Key was already used with a different request payload"
+                    "Idempotency-Key was already used with a different request payload or endpoint"
             );
         }
 
@@ -105,5 +111,10 @@ public class IdempotencyService {
                 .update();
     }
 
-    private record ExistingRecord(String requestHash, String status, String responseBodyText) {}
+    private record ExistingRecord(
+            String requestPath,
+            String requestHash,
+            String status,
+            String responseBodyText
+    ) {}
 }

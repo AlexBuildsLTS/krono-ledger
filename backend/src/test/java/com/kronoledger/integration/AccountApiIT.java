@@ -141,5 +141,68 @@ class AccountApiIT extends AbstractIntegrationTest {
         assertThat(result.body()).contains("\"errorCode\":\"VALIDATION_ERROR\"");
     }
 
+    @Test
+    void sanitizesUnsafeCorrelationIdAndReturns400ForMalformedUuid() {
+        String malicious = "bad\",\"injected\":true";
+        var result = client.get()
+                .uri("/api/v1/accounts/not-a-valid-uuid")
+                .header("X-Api-Key", DEMO_API_KEY)
+                .header("X-Correlation-Id", malicious)
+                .exchange((req, res) -> new StatusAndHeaders(
+                        res.getStatusCode().value(),
+                        res.getHeaders().getFirst("X-Correlation-Id"),
+                        new String(res.getBody().readAllBytes())
+                ));
+
+        assertThat(result.status()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(result.correlationId()).isNotBlank().isNotEqualTo(malicious);
+        assertThat(result.body()).contains("\"errorCode\":\"INVALID_PARAMETER\"");
+        assertThat(result.body()).doesNotContain("injected");
+    }
+
+    @Test
+    void enforcesAccountClosureInvariantsAndEmitsRateLimitHeaders() {
+        String uniqueRef = "CLOSE-" + UUID.randomUUID().toString().substring(0, 8);
+        var createdResponse = client.post()
+                .uri("/api/v1/accounts")
+                .header("X-Api-Key", DEMO_API_KEY)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new CreateAccountRequest(uniqueRef, "Closable Account", AccountType.LIABILITY, "SEK", false))
+                .retrieve()
+                .toEntity(AccountResponse.class);
+
+        assertThat(createdResponse.getHeaders().getFirst("X-RateLimit-Limit")).isNotBlank();
+        assertThat(createdResponse.getHeaders().getFirst("X-RateLimit-Remaining")).isNotBlank();
+        AccountResponse created = createdResponse.getBody();
+        assertThat(created).isNotNull();
+
+        AccountResponse closed = client.patch()
+                .uri("/api/v1/accounts/{id}/status", created.id())
+                .header("X-Api-Key", DEMO_API_KEY)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new UpdateAccountStatusRequest(AccountStatus.CLOSED))
+                .retrieve()
+                .body(AccountResponse.class);
+        assertThat(closed).isNotNull();
+        assertThat(closed.status()).isEqualTo(AccountStatus.CLOSED);
+
+        int reopenStatus = client.patch()
+                .uri("/api/v1/accounts/{id}/status", created.id())
+                .header("X-Api-Key", DEMO_API_KEY)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new UpdateAccountStatusRequest(AccountStatus.ACTIVE))
+                .exchange((req, res) -> res.getStatusCode().value());
+        assertThat(reopenStatus).isEqualTo(HttpStatus.CONFLICT.value());
+
+        // Seeded MERCHANT-ALPHA holds a non-zero balance and must not close.
+        int closeFundedStatus = client.patch()
+                .uri("/api/v1/accounts/{id}/status", UUID.fromString("00000000-0000-4000-8000-000000000101"))
+                .header("X-Api-Key", DEMO_API_KEY)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new UpdateAccountStatusRequest(AccountStatus.CLOSED))
+                .exchange((req, res) -> res.getStatusCode().value());
+        assertThat(closeFundedStatus).isEqualTo(HttpStatus.CONFLICT.value());
+    }
+
     private record StatusAndHeaders(int status, String correlationId, String body) {}
 }

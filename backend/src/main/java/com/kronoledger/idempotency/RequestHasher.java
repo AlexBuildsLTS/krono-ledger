@@ -9,6 +9,7 @@ import java.util.TreeMap;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
+/** Computes deterministic SHA-256 fingerprints over request payloads and key-sorted metadata maps. */
 @Component
 public class RequestHasher {
 

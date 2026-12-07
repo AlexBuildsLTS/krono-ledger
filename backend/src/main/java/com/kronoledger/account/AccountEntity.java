@@ -94,11 +94,6 @@ public class AccountEntity {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 
-    public void setBalanceMinor(long balanceMinor) {
-        this.balanceMinor = balanceMinor;
-        this.updatedAt = Instant.now();
-    }
-
     public void setStatus(AccountStatus status) {
         this.status = status;
         this.updatedAt = Instant.now();

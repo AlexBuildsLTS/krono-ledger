@@ -21,6 +21,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+/**
+ * Executes atomic double-entry transfers inside a single PostgreSQL transaction.
+ * Locks accounts in ascending UUID order to eliminate circular wait deadlocks and writes
+ * the ledger lines, balance updates, idempotency response, and outbox event atomically.
+ */
 @Service
 public class TransferService {
 
@@ -131,8 +136,14 @@ public class TransferService {
         UUID debitLineId = UUID.randomUUID();
         UUID creditLineId = UUID.randomUUID();
 
-        long sourceAfter = source.balanceMinor() - money.amountMinor();
-        long destAfter = destination.balanceMinor() + money.amountMinor();
+        long sourceAfter;
+        long destAfter;
+        try {
+            sourceAfter = Math.subtractExact(source.balanceMinor(), money.amountMinor());
+            destAfter = Math.addExact(destination.balanceMinor(), money.amountMinor());
+        } catch (ArithmeticException ex) {
+            throw new DomainException.InvalidTransfer("Transfer amount causes balance overflow");
+        }
         String metadataJson = objectMapper.writeValueAsString(
                 request.metadata() == null ? Map.of() : request.metadata()
         );

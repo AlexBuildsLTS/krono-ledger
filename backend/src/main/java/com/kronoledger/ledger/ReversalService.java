@@ -16,13 +16,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+/**
+ * Posts immutable compensating reversal entries for posted transfers.
+ * Acquires account row locks in ascending UUID order before verifying reversal state so
+ * concurrent reversal requests cannot double-reverse the same journal entry.
+ */
 @Service
 public class ReversalService {
+
+    private static final int MAX_REFERENCE_LENGTH = 120;
 
     private final JdbcClient jdbcClient;
     private final IdempotencyService idempotencyService;
@@ -136,6 +144,10 @@ public class ReversalService {
                 ))
                 .list();
 
+        if (locked.size() != 2) {
+            throw new DomainException.ResourceNotFound("One or both accounts were not found for this tenant");
+        }
+
         Boolean alreadyReversed = jdbcClient.sql(
                 "SELECT EXISTS(SELECT 1 FROM journal_entries WHERE reverses_entry_id = :entryId)"
         )
@@ -171,27 +183,38 @@ public class ReversalService {
         UUID reversalId = UUID.randomUUID();
         UUID debitLineId = UUID.randomUUID();
         UUID creditLineId = UUID.randomUUID();
-        long debitAfter = newDebitAccount.balanceMinor() - amountMinor;
-        long creditAfter = newCreditAccount.balanceMinor() + amountMinor;
+        long debitAfter;
+        long creditAfter;
+        try {
+            debitAfter = Math.subtractExact(newDebitAccount.balanceMinor(), amountMinor);
+            creditAfter = Math.addExact(newCreditAccount.balanceMinor(), amountMinor);
+        } catch (ArithmeticException ex) {
+            throw new DomainException.InvalidTransfer("Reversal amount causes balance overflow");
+        }
+        String reversalReference = buildReversalReference(original.reference());
         String description = reason.isBlank() ? "Reversal of " + original.reference() : reason;
 
-        jdbcClient.sql("""
-                INSERT INTO journal_entries (
-                    id, tenant_id, reference, entry_type, currency, description, reverses_entry_id, metadata, created_at
-                )
-                VALUES (
-                    :id, :tenantId, :reference, 'REVERSAL', :currency, :description, :reversesId, CAST(:metadata AS jsonb), :now
-                )
-                """)
-                .param("id", reversalId)
-                .param("tenantId", tenantId)
-                .param("reference", "REV-" + original.reference())
-                .param("currency", original.currency())
-                .param("description", description)
-                .param("reversesId", originalEntryId)
-                .param("metadata", objectMapper.writeValueAsString(Map.of("reversesEntryId", originalEntryId.toString())))
-                .param("now", now)
-                .update();
+        try {
+            jdbcClient.sql("""
+                    INSERT INTO journal_entries (
+                        id, tenant_id, reference, entry_type, currency, description, reverses_entry_id, metadata, created_at
+                    )
+                    VALUES (
+                        :id, :tenantId, :reference, 'REVERSAL', :currency, :description, :reversesId, CAST(:metadata AS jsonb), :now
+                    )
+                    """)
+                    .param("id", reversalId)
+                    .param("tenantId", tenantId)
+                    .param("reference", reversalReference)
+                    .param("currency", original.currency())
+                    .param("description", description)
+                    .param("reversesId", originalEntryId)
+                    .param("metadata", objectMapper.writeValueAsString(Map.of("reversesEntryId", originalEntryId.toString())))
+                    .param("now", now)
+                    .update();
+        } catch (DataIntegrityViolationException ex) {
+            throw new DomainException.DuplicateResource("Journal entry has already been reversed: " + originalEntryId);
+        }
 
         jdbcClient.sql("""
                 INSERT INTO ledger_lines (
@@ -239,7 +262,7 @@ public class ReversalService {
         );
         JournalEntryResponse response = new JournalEntryResponse(
                 reversalId,
-                "REV-" + original.reference(),
+                reversalReference,
                 EntryType.REVERSAL,
                 original.currency(),
                 description,
@@ -275,6 +298,13 @@ public class ReversalService {
         meterRegistry.counter("krono.transfers.reversed", "currency", original.currency()).increment();
 
         return new TransferService.TransferExecutionResult(response, false);
+    }
+
+    private static String buildReversalReference(String originalReference) {
+        String prefixed = "REV-" + originalReference;
+        return prefixed.length() <= MAX_REFERENCE_LENGTH
+                ? prefixed
+                : prefixed.substring(0, MAX_REFERENCE_LENGTH);
     }
 
     private record CanonicalReversalFingerprint(UUID originalEntryId, String reason) {}

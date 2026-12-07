@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/** Verifies global debit/credit equality, zero-sum balances, and cached-vs-computed account balances. */
 @Service
 public class ReconciliationService {
 

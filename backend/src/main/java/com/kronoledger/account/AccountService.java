@@ -6,9 +6,11 @@ import com.kronoledger.common.error.DomainException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/** Manages tenant-scoped ledger accounts and enforces account lifecycle invariants. */
 @Service
 public class AccountService {
 
@@ -33,12 +35,19 @@ public class AccountService {
                 normalizedRef,
                 request.name().trim(),
                 request.accountType(),
-                request.currency(),
+                request.currency().trim(),
                 request.allowNegative(),
                 Instant.now()
         );
 
-        return AccountResponse.from(accountRepository.save(entity));
+        try {
+            return AccountResponse.from(accountRepository.saveAndFlush(entity));
+        } catch (DataIntegrityViolationException ex) {
+            // Handles races where two concurrent creates pass the existence check simultaneously.
+            throw new DomainException.DuplicateResource(
+                    "Account with externalRef '" + normalizedRef + "' already exists"
+            );
+        }
     }
 
     @Transactional(readOnly = true)
@@ -64,6 +73,16 @@ public class AccountService {
                 .orElseThrow(() -> new DomainException.ResourceNotFound(
                         "Account not found: " + accountId
                 ));
+
+        if (entity.getStatus() == AccountStatus.CLOSED && newStatus != AccountStatus.CLOSED) {
+            throw new DomainException.InvalidState("Closed accounts cannot be reopened");
+        }
+        if (newStatus == AccountStatus.CLOSED && entity.getBalanceMinor() != 0L) {
+            throw new DomainException.InvalidState(
+                    "Account balance must be zero before closing; current balance is " + entity.getBalanceMinor()
+            );
+        }
+
         entity.setStatus(newStatus);
         return AccountResponse.from(accountRepository.save(entity));
     }
