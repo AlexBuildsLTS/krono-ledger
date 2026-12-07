@@ -1,0 +1,18 @@
+spring:
+  datasource:
+    url: ${DATABASE_URL}
+    username: ${DATABASE_USER}
+    password: ${DATABASE_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 15000
+  data:
+    redis:
+      url: ${REDIS_URL}
+  rabbitmq:
+    addresses: ${RABBITMQ_URL}
+
+krono:
+  webhooks:
+    allow-local-sandbox: true
