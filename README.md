@@ -8,17 +8,17 @@ KronoLedger implements the core reliability and correctness primitives required 
 
 ## Tech Stack
 
-| Layer | Technology | Version | Role |
-| --- | --- | --- | --- |
-| Runtime | Java LTS (Virtual Threads) | 25 | Application runtime (`spring.threads.virtual.enabled=true`) |
-| Framework | Spring Boot | 4.2.0 | Web MVC, JDBC Client, Data JPA, Security, AMQP, Redis, Actuator |
-| Primary Database | PostgreSQL | 17 | ACID ledger store, row-level locks, immutability triggers, outbox |
-| Migrations | Flyway | 12.11 | Versioned schema migrations (`V1`–`V5`) |
-| Rate Limiting | Redis + Lua | 7 | Atomic per-API-key sliding-window rate limiter |
-| Message Broker | RabbitMQ | 4.0 | Event fanout, publisher confirms, TTL retry queues, DLQ |
-| API Docs | springdoc-openapi | 3.2.1 | OpenAPI 3 / Swagger UI (`/swagger-ui.html`) |
-| Observability | Micrometer + Prometheus + Grafana | Micrometer 1.18 | Custom domain counters, `/actuator/prometheus`, structured logs |
-| Testing | JUnit 5 + Testcontainers | Testcontainers 2.0.5 | Unit tests + live PostgreSQL, RabbitMQ, and Redis integration tests |
+| Layer            | Technology                        | Version              | Role                                                                |
+| ---------------- | --------------------------------- | -------------------- | ------------------------------------------------------------------- |
+| Runtime          | Java LTS (Virtual Threads)        | 25                   | Application runtime (`spring.threads.virtual.enabled=true`)         |
+| Framework        | Spring Boot                       | 4.2.0                | Web MVC, JDBC Client, Data JPA, Security, AMQP, Redis, Actuator     |
+| Primary Database | PostgreSQL                        | 17                   | ACID ledger store, row-level locks, immutability triggers, outbox   |
+| Migrations       | Flyway                            | 12.11                | Versioned schema migrations (`V1`–`V5`)                             |
+| Rate Limiting    | Redis + Lua                       | 7                    | Atomic per-API-key sliding-window rate limiter                      |
+| Message Broker   | RabbitMQ                          | 4.0                  | Event fanout, publisher confirms, TTL retry queues, DLQ             |
+| API Docs         | springdoc-openapi                 | 3.2.1                | OpenAPI 3 / Swagger UI (`/swagger-ui.html`)                         |
+| Observability    | Micrometer + Prometheus + Grafana | Micrometer 1.18      | Custom domain counters, `/actuator/prometheus`, structured logs     |
+| Testing          | JUnit 5 + Testcontainers          | Testcontainers 2.0.5 | Unit tests + live PostgreSQL, RabbitMQ, and Redis integration tests |
 
 ---
 
@@ -115,13 +115,13 @@ sequenceDiagram
 
 ## Database Schema (Flyway Migrations)
 
-| Migration | Tables / Objects | Key Constraints & Indexes |
-| --- | --- | --- |
-| `V1__create_tenants_and_api_keys.sql` | `tenants`, `api_keys` | Unique `key_prefix`, SHA-256 `CHAR(64)` `secret_hash`, `idx_api_keys_tenant` |
+| Migration                                   | Tables / Objects                                                     | Key Constraints & Indexes                                                                                              |
+| ------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `V1__create_tenants_and_api_keys.sql`       | `tenants`, `api_keys`                                                | Unique `key_prefix`, SHA-256 `CHAR(64)` `secret_hash`, `idx_api_keys_tenant`                                           |
 | `V2__create_accounts_and_ledger_tables.sql` | `accounts`, `journal_entries`, `ledger_lines`, immutability triggers | `uq_accounts_tenant_ref`, `chk_balance_non_negative`, `UNIQUE (reverses_entry_id)`, `BEFORE UPDATE OR DELETE` triggers |
-| `V3__create_idempotency_keys.sql` | `idempotency_keys` | `uq_tenant_idempotency_key`, JSONB response cache, `idx_idempotency_expires` |
-| `V4__create_outbox_and_webhooks.sql` | `outbox_events`, `webhook_endpoints`, `webhook_deliveries` | Partial index `idx_outbox_pending (available_at, created_at) WHERE status = 'PENDING'`, active endpoint index |
-| `V5__seed_demo_sandbox_tenant.sql` | Sandbox tenant, demo API key, 4 balanced genesis accounts | Balanced genesis entries totaling 250,000.00 SEK (`totalDebits == totalCredits`, net balance `0`) |
+| `V3__create_idempotency_keys.sql`           | `idempotency_keys`                                                   | `uq_tenant_idempotency_key`, JSONB response cache, `idx_idempotency_expires`                                           |
+| `V4__create_outbox_and_webhooks.sql`        | `outbox_events`, `webhook_endpoints`, `webhook_deliveries`           | Partial index `idx_outbox_pending (available_at, created_at) WHERE status = 'PENDING'`, active endpoint index          |
+| `V5__seed_demo_sandbox_tenant.sql`          | Sandbox tenant, demo API key, 4 balanced genesis accounts            | Balanced genesis entries totaling 250,000.00 SEK (`totalDebits == totalCredits`, net balance `0`)                      |
 
 ---
 
@@ -129,28 +129,28 @@ sequenceDiagram
 
 All `/api/v1/**` endpoints (except `POST /api/v1/sandbox/webhook-sink`) require `X-Api-Key`. Interactive OpenAPI docs are available at `/swagger-ui.html` in local/dev profiles.
 
-| Group | Method & Path | Description |
-| --- | --- | --- |
-| **Accounts** | `POST /api/v1/accounts` | Create a tenant account (`ASSET`, `LIABILITY`, `REVENUE`, `ESCROW`, `EXTERNAL_CLEARING`) |
-| | `GET /api/v1/accounts` | List all accounts for the authenticated tenant |
-| | `GET /api/v1/accounts/{id}` | Fetch account details and current minor-unit balance |
-| | `PATCH /api/v1/accounts/{id}/status` | Transition status (`ACTIVE`, `FROZEN`, `CLOSED`) |
-| **Ledger & Transfers** | `POST /api/v1/transfers` | Execute an atomic double-entry transfer (requires `Idempotency-Key`) |
-| | `GET /api/v1/transfers/{entryId}` | Retrieve a posted journal entry and its DEBIT/CREDIT lines |
-| | `POST /api/v1/transfers/{entryId}/reverse` | Post an immutable compensating reversal (requires `Idempotency-Key`) |
-| | `GET /api/v1/accounts/{accountId}/ledger` | List immutable ledger lines for an account (`?limit=50`) |
-| **Reconciliation** | `GET /api/v1/reconciliation/verify` | Verify global zero-sum accounting and cached-vs-computed balances |
-| **Webhooks & DLQ** | `POST /api/v1/webhooks/endpoints` | Register a webhook endpoint (returns `whsec_...` signing secret once) |
-| | `GET /api/v1/webhooks/endpoints` | List tenant webhook endpoints |
-| | `DELETE /api/v1/webhooks/endpoints/{endpointId}` | Deactivate a webhook endpoint |
-| | `GET /api/v1/webhooks/deliveries` | List delivery attempts (`?status=PENDING\|DELIVERED\|RETRYING\|DEAD_LETTERED&limit=50`) |
-| | `POST /api/v1/webhooks/dlq/{deliveryId}/replay` | Re-enqueue a `DEAD_LETTERED` delivery back into RabbitMQ (`202 Accepted`) |
-| **Webhook Sandbox** | `POST /api/v1/sandbox/webhook-sink` | Built-in receiver that verifies HMAC-SHA256 signatures and simulates `HEALTHY`/`FAILING`/`SLOW` |
-| | `POST /api/v1/sandbox/webhook-sink/mode` | Switch sandbox mode (`HEALTHY`, `FAILING`, `SLOW` with optional `delayMs`) |
-| | `GET /api/v1/sandbox/webhook-sink/events` | Inspect recent received webhook deliveries and signature verification results |
-| | `DELETE /api/v1/sandbox/webhook-sink/events` | Clear recorded sandbox events |
-| **Observability** | `GET /actuator/health` | Spring Boot liveness/readiness probes (PostgreSQL, Redis, RabbitMQ) |
-| | `GET /actuator/prometheus` | Prometheus metrics scrape endpoint |
+| Group                  | Method & Path                                    | Description                                                                                     |
+| ---------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| **Accounts**           | `POST /api/v1/accounts`                          | Create a tenant account (`ASSET`, `LIABILITY`, `REVENUE`, `ESCROW`, `EXTERNAL_CLEARING`)        |
+|                        | `GET /api/v1/accounts`                           | List all accounts for the authenticated tenant                                                  |
+|                        | `GET /api/v1/accounts/{id}`                      | Fetch account details and current minor-unit balance                                            |
+|                        | `PATCH /api/v1/accounts/{id}/status`             | Transition status (`ACTIVE`, `FROZEN`, `CLOSED`)                                                |
+| **Ledger & Transfers** | `POST /api/v1/transfers`                         | Execute an atomic double-entry transfer (requires `Idempotency-Key`)                            |
+|                        | `GET /api/v1/transfers/{entryId}`                | Retrieve a posted journal entry and its DEBIT/CREDIT lines                                      |
+|                        | `POST /api/v1/transfers/{entryId}/reverse`       | Post an immutable compensating reversal (requires `Idempotency-Key`)                            |
+|                        | `GET /api/v1/accounts/{accountId}/ledger`        | List immutable ledger lines for an account (`?limit=50`)                                        |
+| **Reconciliation**     | `GET /api/v1/reconciliation/verify`              | Verify global zero-sum accounting and cached-vs-computed balances                               |
+| **Webhooks & DLQ**     | `POST /api/v1/webhooks/endpoints`                | Register a webhook endpoint (returns `whsec_...` signing secret once)                           |
+|                        | `GET /api/v1/webhooks/endpoints`                 | List tenant webhook endpoints                                                                   |
+|                        | `DELETE /api/v1/webhooks/endpoints/{endpointId}` | Deactivate a webhook endpoint                                                                   |
+|                        | `GET /api/v1/webhooks/deliveries`                | List delivery attempts (`?status=PENDING\|DELIVERED\|RETRYING\|DEAD_LETTERED&limit=50`)         |
+|                        | `POST /api/v1/webhooks/dlq/{deliveryId}/replay`  | Re-enqueue a `DEAD_LETTERED` delivery back into RabbitMQ (`202 Accepted`)                       |
+| **Webhook Sandbox**    | `POST /api/v1/sandbox/webhook-sink`              | Built-in receiver that verifies HMAC-SHA256 signatures and simulates `HEALTHY`/`FAILING`/`SLOW` |
+|                        | `POST /api/v1/sandbox/webhook-sink/mode`         | Switch sandbox mode (`HEALTHY`, `FAILING`, `SLOW` with optional `delayMs`)                      |
+|                        | `GET /api/v1/sandbox/webhook-sink/events`        | Inspect recent received webhook deliveries and signature verification results                   |
+|                        | `DELETE /api/v1/sandbox/webhook-sink/events`     | Clear recorded sandbox events                                                                   |
+| **Observability**      | `GET /actuator/health`                           | Spring Boot liveness/readiness probes (PostgreSQL, Redis, RabbitMQ)                             |
+|                        | `GET /actuator/prometheus`                       | Prometheus metrics scrape endpoint                                                              |
 
 ### Custom Prometheus Metrics
 
@@ -178,13 +178,13 @@ Starts PostgreSQL 17, Redis 7, RabbitMQ 4.0 (with management UI), Prometheus, an
 docker compose up -d
 ```
 
-| Service | URL / Port | Local Credentials |
-| --- | --- | --- |
-| KronoLedger API | `http://localhost:8080` | `X-Api-Key: kl_live_sandbox00000001.demo_secret_for_sandbox_testing_only_32ch` |
-| Swagger UI | `http://localhost:8080/swagger-ui.html` | — |
-| RabbitMQ Management | `http://localhost:15672` | `krono` / `krono_dev_pass` |
-| Prometheus | `http://localhost:9090` | — |
-| Grafana | `http://localhost:3000` | `admin` / `admin` |
+| Service             | URL / Port                              | Local Credentials                                                              |
+| ------------------- | --------------------------------------- | ------------------------------------------------------------------------------ |
+| KronoLedger API     | `http://localhost:8080`                 | `X-Api-Key: kl_live_sandbox00000001.demo_secret_for_sandbox_testing_only_32ch` |
+| Swagger UI          | `http://localhost:8080/swagger-ui.html` | —                                                                              |
+| RabbitMQ Management | `http://localhost:15672`                | `krono` / `krono_dev_pass`                                                     |
+| Prometheus          | `http://localhost:9090`                 | —                                                                              |
+| Grafana             | `http://localhost:3000`                 | `admin` / `admin`                                                              |
 
 ### 2. Run the Full Verification Suite
 
@@ -241,18 +241,18 @@ Production profile (`SPRING_PROFILES_ACTIVE=prod`) reads `DATABASE_URL`, `DATABA
 
 Running `./backend/mvnw -f backend/pom.xml verify` executes **25 automated tests** (7 unit + 18 Testcontainers integration tests):
 
-| Test Suite | Type | Scenarios Verified |
-| --- | --- | --- |
-| `MoneyTest` | Unit (2) | Positive minor units, ISO-4217 currency validation, zero/negative rejection |
-| `RequestHasherTest` | Unit (1) | Deterministic SHA-256 fingerprint independent of metadata key ordering |
-| `SsrfGuardTest` | Unit (2) | Blocks loopback, RFC 1918, `0.0.0.0/8`, `169.254.0.0/16`, IPv6 ULA `fc00::/7`, embedded credentials, non-HTTPS |
-| `WebhookSignerTest` | Unit (2) | Timestamped HMAC-SHA256 signing, tamper detection, replay window expiration |
-| `KronoLedgerApplicationIT` | Integration (2) | Flyway `V1`–`V5` balanced genesis ledger, DB trigger blocking `UPDATE`/`DELETE` on ledger tables |
-| `AccountApiIT` | Integration (5) | API key auth (`401`), account CRUD, freeze/close invariants (`409`), duplicate conflict (`409`), malformed UUID (`400`), correlation ID sanitization, rate-limit headers |
+| Test Suite                 | Type            | Scenarios Verified                                                                                                                                                                      |
+| -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MoneyTest`                | Unit (2)        | Positive minor units, ISO-4217 currency validation, zero/negative rejection                                                                                                             |
+| `RequestHasherTest`        | Unit (1)        | Deterministic SHA-256 fingerprint independent of metadata key ordering                                                                                                                  |
+| `SsrfGuardTest`            | Unit (2)        | Blocks loopback, RFC 1918, `0.0.0.0/8`, `169.254.0.0/16`, IPv6 ULA `fc00::/7`, embedded credentials, non-HTTPS                                                                          |
+| `WebhookSignerTest`        | Unit (2)        | Timestamped HMAC-SHA256 signing, tamper detection, replay window expiration                                                                                                             |
+| `KronoLedgerApplicationIT` | Integration (2) | Flyway `V1`–`V5` balanced genesis ledger, DB trigger blocking `UPDATE`/`DELETE` on ledger tables                                                                                        |
+| `AccountApiIT`             | Integration (5) | API key auth (`401`), account CRUD, freeze/close invariants (`409`), duplicate conflict (`409`), malformed UUID (`400`), correlation ID sanitization, rate-limit headers                |
 | `IdempotencyAndReversalIT` | Integration (3) | 10-thread concurrent idempotency storm -> single entry, mutated payload (`422`), immutable reversal + outbox write + duplicate reversal block (`409`), currency & frozen account checks |
-| `TransferConcurrencyIT` | Integration (3) | 50 parallel transfers with zero drift, 50 simultaneous bidirectional transfers with zero deadlocks, 20 parallel overdraft attempts allowing exactly 1 withdrawal |
-| `OutboxAndWebhookRetryIT` | Integration (3) | Full Outbox -> RabbitMQ -> 5 failing webhook attempts -> DLQ -> manual replay -> `200 OK` with valid HMAC-SHA256, SSRF `400`, unsupported event type `400` |
-| `RateLimitIT` | Integration (2) | Atomic Redis 7 Lua sliding-window quota enforcement and RFC 9457 `429` filter response |
+| `TransferConcurrencyIT`    | Integration (3) | 50 parallel transfers with zero drift, 50 simultaneous bidirectional transfers with zero deadlocks, 20 parallel overdraft attempts allowing exactly 1 withdrawal                        |
+| `OutboxAndWebhookRetryIT`  | Integration (3) | Full Outbox -> RabbitMQ -> 5 failing webhook attempts -> DLQ -> manual replay -> `200 OK` with valid HMAC-SHA256, SSRF `400`, unsupported event type `400`                              |
+| `RateLimitIT`              | Integration (2) | Atomic Redis 7 Lua sliding-window quota enforcement and RFC 9457 `429` filter response                                                                                                  |
 
 ---
 

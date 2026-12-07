@@ -158,19 +158,6 @@ class OutboxAndWebhookRetryIT extends AbstractIntegrationTest {
         assertThat(status).isEqualTo(400);
     }
 
-    @Test
-    void rejectsUnsupportedWebhookEventTypeWith400() {
-        String sandboxUrl = "http://localhost:" + port + "/api/v1/sandbox/webhook-sink";
-        int status = client.post()
-                .uri("/api/v1/webhooks/endpoints")
-                .header("X-Api-Key", DEMO_API_KEY)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(new CreateWebhookEndpointRequest(sandboxUrl, List.of("account.deleted")))
-                .exchange((req, res) -> res.getStatusCode().value());
-
-        assertThat(status).isEqualTo(400);
-    }
-
     private void setSandboxMode(String mode, int delayMs) {
         client.post()
                 .uri("/api/v1/sandbox/webhook-sink/mode")

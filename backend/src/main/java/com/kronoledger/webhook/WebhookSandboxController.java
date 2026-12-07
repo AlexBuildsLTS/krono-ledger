@@ -51,8 +51,8 @@ public class WebhookSandboxController {
             @RequestHeader(value = "X-Krono-Event-Id", required = false) String eventId,
             @RequestHeader(value = "X-Krono-Delivery-Id", required = false) String deliveryId,
             @RequestHeader(value = "X-Krono-Attempt", required = false) String attempt,
-            @RequestHeader(value = WebhookSigner.SIGNATURE_HEADER, required = false) String signatureHeader
-    ) throws InterruptedException {
+            @RequestHeader(value = WebhookSigner.SIGNATURE_HEADER, required = false) String signatureHeader)
+            throws InterruptedException {
         String currentMode = mode.get();
         if ("SLOW".equalsIgnoreCase(currentMode) && delayMs.get() > 0) {
             Thread.sleep(delayMs.get());
@@ -71,8 +71,7 @@ public class WebhookSandboxController {
                 signatureHeader,
                 signatureValid,
                 statusToReturn,
-                rawPayload
-        ));
+                rawPayload));
         while (receivedEvents.size() > MAX_EVENTS) {
             receivedEvents.pollLast();
         }
@@ -85,7 +84,7 @@ public class WebhookSandboxController {
     @Operation(summary = "Set sandbox receiver mode: HEALTHY (200), FAILING (500), or SLOW")
     public SandboxModeResponse setMode(@Valid @RequestBody SandboxModeRequest request) {
         String normalized = request.mode().trim().toUpperCase();
-        if (!List.of("HEALTHY", "FAILING", "SLOW").contains(normalized)) {
+        if (!"HEALTHY".equals(normalized) && !"FAILING".equals(normalized) && !"SLOW".equals(normalized)) {
             normalized = "HEALTHY";
         }
         mode.set(normalized);

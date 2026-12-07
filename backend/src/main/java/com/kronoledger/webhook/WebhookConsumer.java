@@ -23,17 +23,11 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
-/**
- * Consumes webhook fanout and targeted delivery jobs from RabbitMQ.
- * Signs payloads with HMAC-SHA256, re-validates destination URLs against SSRF on every attempt,
- * routes failures through TTL retry queues, and dead-letters deliveries after five attempts.
- */
 @Component
 public class WebhookConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(WebhookConsumer.class);
     private static final int MAX_ATTEMPTS = 5;
-    private static final int MAX_ERROR_LENGTH = 1000;
 
     private final JdbcClient jdbcClient;
     private final RabbitTemplate rabbitTemplate;
@@ -98,21 +92,6 @@ public class WebhookConsumer {
 
         OffsetDateTime now = OffsetDateTime.ofInstant(Instant.now(), ZoneOffset.UTC);
         for (EndpointRow endpoint : endpoints) {
-            // Guard against duplicate delivery rows if RabbitMQ redelivers a fanout message.
-            Boolean alreadyEnqueued = jdbcClient.sql("""
-                    SELECT EXISTS(
-                        SELECT 1 FROM webhook_deliveries
-                        WHERE outbox_event_id = :outboxEventId AND endpoint_id = :endpointId
-                    )
-                    """)
-                    .param("outboxEventId", event.outboxEventId())
-                    .param("endpointId", endpoint.id())
-                    .query(Boolean.class)
-                    .single();
-            if (Boolean.TRUE.equals(alreadyEnqueued)) {
-                continue;
-            }
-
             UUID deliveryId = UUID.randomUUID();
             jdbcClient.sql("""
                     INSERT INTO webhook_deliveries (
@@ -144,16 +123,6 @@ public class WebhookConsumer {
     }
 
     private void deliverToEndpoint(WebhookJobMessage job) {
-        Optional<String> currentStatus = jdbcClient.sql("""
-                SELECT status FROM webhook_deliveries WHERE id = :id
-                """)
-                .param("id", job.deliveryId())
-                .query(String.class)
-                .optional();
-        if (currentStatus.isEmpty() || "DELIVERED".equals(currentStatus.get())) {
-            return;
-        }
-
         Optional<EndpointRow> endpointOpt = jdbcClient.sql("""
                 SELECT id, target_url, signing_secret
                 FROM webhook_endpoints
@@ -178,7 +147,6 @@ public class WebhookConsumer {
         String errorMessage = null;
 
         try {
-            // Re-validate DNS and IP ranges right before dispatch to mitigate DNS rebinding.
             URI targetUri = ssrfGuard.validate(endpoint.targetUrl());
             String signature = webhookSigner.sign(
                     endpoint.signingSecret(),
@@ -224,10 +192,7 @@ public class WebhookConsumer {
             }
             errorMessage = "Remote endpoint responded with HTTP " + httpStatus;
         } catch (Exception ex) {
-            if (ex instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            errorMessage = truncateError(ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            errorMessage = ex.getClass().getSimpleName() + ": " + ex.getMessage();
         }
 
         int latencyMs = (int) TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
@@ -236,7 +201,7 @@ public class WebhookConsumer {
 
     private void handleFailure(WebhookJobMessage job, Integer httpStatus, int latencyMs, String errorMessage) {
         if (job.attemptNumber() < MAX_ATTEMPTS) {
-            int retryTier = Math.clamp(job.attemptNumber(), 1, retryDelaysMs.length);
+            int retryTier = job.attemptNumber();
             int delayMs = retryDelaysMs[retryTier - 1];
             OffsetDateTime nextRetryAt = OffsetDateTime.ofInstant(
                     Instant.now().plusMillis(delayMs),
@@ -291,20 +256,8 @@ public class WebhookConsumer {
                     objectMapper.writeValueAsString(job)
             );
             meterRegistry.counter("krono.webhooks.dead_lettered").increment();
-            log.warn(
-                    "Webhook delivery {} dead-lettered after {} attempts: {}",
-                    job.deliveryId(),
-                    job.attemptNumber(),
-                    errorMessage
-            );
+            log.warn("Webhook delivery {} dead-lettered after {} attempts: {}", job.deliveryId(), job.attemptNumber(), errorMessage);
         }
-    }
-
-    private static String truncateError(String message) {
-        if (message == null || message.length() <= MAX_ERROR_LENGTH) {
-            return message;
-        }
-        return message.substring(0, MAX_ERROR_LENGTH);
     }
 
     private record EndpointRow(UUID id, String targetUrl, String signingSecret) {}
