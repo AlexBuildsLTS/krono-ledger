@@ -1,0 +1,11 @@
+krono:
+  outbox:
+    poll-interval-ms: 150
+    batch-size: 50
+  webhooks:
+    allow-local-sandbox: true
+    retry:
+      delay1-ms: 150
+      delay2-ms: 200
+      delay3-ms: 250
+      delay4-ms: 300
