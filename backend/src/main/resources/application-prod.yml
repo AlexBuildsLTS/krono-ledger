@@ -13,6 +13,12 @@ spring:
   rabbitmq:
     addresses: ${RABBITMQ_URL}
 
+springdoc:
+  api-docs:
+    enabled: ${OPENAPI_ENABLED:false}
+  swagger-ui:
+    enabled: ${OPENAPI_ENABLED:false}
+
 krono:
   webhooks:
-    allow-local-sandbox: true
+    allow-local-sandbox: ${ALLOW_LOCAL_SANDBOX:false}

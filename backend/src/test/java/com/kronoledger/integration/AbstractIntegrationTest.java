@@ -13,6 +13,7 @@ import org.testcontainers.utility.DockerImageName;
 public abstract class AbstractIntegrationTest {
 
     @ServiceConnection
+    @SuppressWarnings("resource")
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine")
             .withDatabaseName("kronoledger_test")
             .withUsername("krono")
@@ -22,6 +23,7 @@ public abstract class AbstractIntegrationTest {
     static final RabbitMQContainer RABBITMQ = new RabbitMQContainer("rabbitmq:4.0-alpine");
 
     @ServiceConnection(name = "redis")
+    @SuppressWarnings("resource")
     static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
             .withExposedPorts(6379);
 
