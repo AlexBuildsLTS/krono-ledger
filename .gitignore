@@ -1,0 +1,17 @@
+.directory
+backend/target/
+*.class
+*.jar
+*.war
+*.log
+hs_err_pid*
+ops-console/node_modules/
+ops-console/dist/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
