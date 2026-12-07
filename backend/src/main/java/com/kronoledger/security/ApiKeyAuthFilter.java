@@ -20,6 +20,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+/**
+ * Authenticates requests carrying {@code X-Api-Key} in {@code <prefix>.<secret>} format.
+ * Looks up active keys by prefix and compares SHA-256 secret hashes in constant time.
+ */
 @Component
 public class ApiKeyAuthFilter extends OncePerRequestFilter {
 

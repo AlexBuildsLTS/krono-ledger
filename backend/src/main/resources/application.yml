@@ -16,6 +16,10 @@ spring:
     enabled: true
     locations: classpath:db/migration
     validate-on-migrate: true
+  data:
+    redis:
+      repositories:
+        enabled: false
   rabbitmq:
     publisher-confirm-type: correlated
     publisher-returns: true
@@ -45,6 +49,7 @@ springdoc:
 
 krono:
   rate-limit:
+    enabled: true
     requests-per-minute: 120
   outbox:
     poll-interval-ms: 500
