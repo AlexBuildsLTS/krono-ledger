@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,11 +21,17 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+/**
+ * Relays committed {@code outbox_events} rows to RabbitMQ with correlated publisher confirms.
+ * Uses {@code FOR NO KEY UPDATE SKIP LOCKED} so concurrent relay instances never double-claim rows
+ * while avoiding contention with foreign-key checks from downstream {@code webhook_deliveries} inserts.
+ */
 @Component
 public class OutboxRelayWorker {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelayWorker.class);
     private static final int MAX_OUTBOX_RETRIES = 10;
+    private static final long CONFIRM_TIMEOUT_SECONDS = 5L;
 
     private final JdbcClient jdbcClient;
     private final RabbitTemplate rabbitTemplate;
@@ -43,20 +50,22 @@ public class OutboxRelayWorker {
         this.rabbitTemplate = rabbitTemplate;
         this.objectMapper = objectMapper;
         this.meterRegistry = meterRegistry;
-        this.batchSize = batchSize;
+        this.batchSize = Math.clamp(batchSize, 1, 500);
     }
 
     @Scheduled(fixedDelayString = "${krono.outbox.poll-interval-ms:500}")
     @Transactional
     public void relayPendingEvents() {
+        OffsetDateTime now = OffsetDateTime.ofInstant(Instant.now(), ZoneOffset.UTC);
         List<PendingOutboxRow> pending = jdbcClient.sql("""
                 SELECT id, tenant_id, event_type, payload::text AS payload_text, retry_count
                 FROM outbox_events
-                WHERE status = 'PENDING' AND available_at <= NOW()
-                ORDER BY created_at ASC
+                WHERE status = 'PENDING' AND available_at <= :now
+                ORDER BY available_at ASC, created_at ASC
                 LIMIT :batchSize
-                FOR UPDATE SKIP LOCKED
+                FOR NO KEY UPDATE SKIP LOCKED
                 """)
+                .param("now", now)
                 .param("batchSize", batchSize)
                 .query((rs, rowNum) -> new PendingOutboxRow(
                         rs.getObject("id", UUID.class),
@@ -74,20 +83,41 @@ public class OutboxRelayWorker {
 
     private void publishSingle(PendingOutboxRow row) {
         OffsetDateTime now = OffsetDateTime.ofInstant(Instant.now(), ZoneOffset.UTC);
+        int nextAttempt = row.retryCount() + 1;
+
         try {
-            WebhookJobMessage message = WebhookJobMessage.fanout(
+            WebhookJobMessage envelope = WebhookJobMessage.fanout(
                     row.id(),
                     row.tenantId(),
                     row.eventType(),
                     row.payloadText()
             );
-            String json = objectMapper.writeValueAsString(message);
-            CorrelationData correlation = new CorrelationData(row.id().toString());
-            rabbitTemplate.convertAndSend(RabbitMqConfig.EVENTS_EXCHANGE, row.eventType(), json, correlation);
+            String json = objectMapper.writeValueAsString(envelope);
+            CorrelationData correlation = new CorrelationData(row.id().toString() + ":" + nextAttempt);
 
-            CorrelationData.Confirm confirm = correlation.getFuture().get(5, TimeUnit.SECONDS);
+            rabbitTemplate.convertAndSend(
+                    RabbitMqConfig.EVENTS_EXCHANGE,
+                    row.eventType(),
+                    json,
+                    message -> {
+                        message.getMessageProperties().setDeliveryMode(MessageDeliveryMode.PERSISTENT);
+                        message.getMessageProperties().setMessageId(row.id().toString());
+                        return message;
+                    },
+                    correlation
+            );
+
+            CorrelationData.Confirm confirm = correlation.getFuture().get(CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             if (confirm == null || !confirm.ack()) {
-                throw new IllegalStateException("RabbitMQ broker NACK for outbox event " + row.id());
+                String reason = confirm == null ? "no confirm received" : confirm.reason();
+                throw new IllegalStateException("RabbitMQ broker NACK for outbox event " + row.id() + ": " + reason);
+            }
+            // With mandatory=true, RabbitMQ emits basic.return before basic.ack for unroutable messages.
+            if (correlation.getReturned() != null) {
+                throw new IllegalStateException(
+                        "RabbitMQ returned unroutable outbox event " + row.id()
+                                + " (" + correlation.getReturned().getReplyText() + ")"
+                );
             }
 
             jdbcClient.sql("""
@@ -101,9 +131,11 @@ public class OutboxRelayWorker {
 
             meterRegistry.counter("krono.outbox.published", "eventType", row.eventType()).increment();
         } catch (Exception ex) {
-            int nextRetry = row.retryCount() + 1;
-            String nextStatus = nextRetry >= MAX_OUTBOX_RETRIES ? "FAILED" : "PENDING";
-            OffsetDateTime nextAvailable = now.plusSeconds(Math.min(60L, 1L << Math.min(nextRetry, 6)));
+            if (ex instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            String nextStatus = nextAttempt >= MAX_OUTBOX_RETRIES ? "FAILED" : "PENDING";
+            OffsetDateTime nextAvailable = now.plusSeconds(Math.min(60L, 1L << Math.min(nextAttempt, 6)));
 
             jdbcClient.sql("""
                     UPDATE outbox_events
@@ -111,13 +143,19 @@ public class OutboxRelayWorker {
                     WHERE id = :id
                     """)
                     .param("status", nextStatus)
-                    .param("retryCount", nextRetry)
+                    .param("retryCount", nextAttempt)
                     .param("availableAt", nextAvailable)
                     .param("id", row.id())
                     .update();
 
             meterRegistry.counter("krono.outbox.publish_errors").increment();
-            log.warn("Failed to relay outbox event {} (attempt {}): {}", row.id(), nextRetry, ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            log.warn(
+                    "Failed to relay outbox event {} (attempt {}): {}: {}",
+                    row.id(),
+                    nextAttempt,
+                    ex.getClass().getSimpleName(),
+                    ex.getMessage()
+            );
         }
     }
 

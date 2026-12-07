@@ -12,6 +12,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -19,11 +20,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+/** Manages webhook endpoint registrations, delivery inspection, and locked DLQ replay. */
 @Service
 public class WebhookService {
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final List<String> DEFAULT_EVENTS = List.of("transfer.completed", "transfer.reversed");
+    private static final Set<String> SUPPORTED_EVENTS = Set.copyOf(DEFAULT_EVENTS);
 
     private final JdbcClient jdbcClient;
     private final SsrfGuard ssrfGuard;
@@ -45,9 +48,7 @@ public class WebhookService {
     @Transactional
     public WebhookEndpointResponse createEndpoint(UUID tenantId, CreateWebhookEndpointRequest request) {
         String validatedUrl = ssrfGuard.validate(request.targetUrl()).toString();
-        List<String> events = (request.subscribedEvents() == null || request.subscribedEvents().isEmpty())
-                ? DEFAULT_EVENTS
-                : request.subscribedEvents().stream().map(String::trim).filter(s -> !s.isBlank()).distinct().toList();
+        List<String> events = resolveSubscribedEvents(request.subscribedEvents());
 
         UUID id = UUID.randomUUID();
         String secret = generateSigningSecret();
@@ -166,6 +167,7 @@ public class WebhookService {
                 JOIN webhook_endpoints we ON we.id = wd.endpoint_id
                 JOIN outbox_events oe ON oe.id = wd.outbox_event_id
                 WHERE wd.id = :deliveryId AND we.tenant_id = :tenantId
+                FOR UPDATE OF wd
                 """)
                 .param("deliveryId", deliveryId)
                 .param("tenantId", tenantId)
@@ -208,6 +210,26 @@ public class WebhookService {
                 RabbitMqConfig.DELIVER_ROUTING_KEY,
                 objectMapper.writeValueAsString(message)
         );
+    }
+
+    private static List<String> resolveSubscribedEvents(List<String> requested) {
+        if (requested == null || requested.isEmpty()) {
+            return DEFAULT_EVENTS;
+        }
+        List<String> normalized = requested.stream()
+                .filter(e -> e != null && !e.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (normalized.isEmpty()) {
+            throw new DomainException.InvalidTransfer("At least one valid subscribed event is required");
+        }
+        for (String event : normalized) {
+            if (!SUPPORTED_EVENTS.contains(event)) {
+                throw new DomainException.InvalidTransfer("Unsupported webhook event type: " + event);
+            }
+        }
+        return normalized;
     }
 
     private static String generateSigningSecret() {

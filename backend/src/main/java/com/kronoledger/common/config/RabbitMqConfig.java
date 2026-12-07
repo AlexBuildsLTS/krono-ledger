@@ -11,10 +11,11 @@ import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.amqp.autoconfigure.RabbitTemplateCustomizer;
+import org.springframework.boot.rabbitmq.autoconfigure.RabbitTemplateCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/** Declares the RabbitMQ topology: event exchange, TTL retry queues, and dead-letter queue. */
 @Configuration
 public class RabbitMqConfig {
 
@@ -34,13 +35,18 @@ public class RabbitMqConfig {
     public static final String DELIVER_ROUTING_KEY = "deliver";
     public static final String DLQ_ROUTING_KEY = "dlq";
 
+    /** Enables mandatory routing and broker confirm/return callbacks on the auto-configured template. */
     @Bean
     RabbitTemplateCustomizer publisherConfirmCustomizer() {
         return (RabbitTemplate template) -> {
             template.setMandatory(true);
             template.setConfirmCallback((CorrelationData correlationData, boolean ack, String cause) -> {
-                if (correlationData != null) {
-                    correlationData.getFuture().complete(new CorrelationData.Confirm(ack, cause));
+                if (!ack) {
+                    log.warn(
+                            "RabbitMQ broker NACK: correlationId={}, cause={}",
+                            correlationData == null ? "unknown" : correlationData.getId(),
+                            cause
+                    );
                 }
             });
             template.setReturnsCallback(returned -> log.warn(

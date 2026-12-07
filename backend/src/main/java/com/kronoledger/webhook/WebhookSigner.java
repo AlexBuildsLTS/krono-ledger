@@ -10,6 +10,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.stereotype.Component;
 
+/** Signs and verifies webhook payloads using timestamped HMAC-SHA256 with constant-time comparison. */
 @Component
 public class WebhookSigner {
 
