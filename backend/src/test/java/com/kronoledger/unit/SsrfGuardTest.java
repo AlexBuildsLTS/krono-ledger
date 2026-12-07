@@ -23,6 +23,14 @@ class SsrfGuardTest {
                 .isInstanceOf(DomainException.InvalidWebhookUrl.class);
         assertThatThrownBy(() -> strictGuard.validate("https://192.168.1.1/admin"))
                 .isInstanceOf(DomainException.InvalidWebhookUrl.class);
+        assertThatThrownBy(() -> strictGuard.validate("https://0.0.0.0/hook"))
+                .isInstanceOf(DomainException.InvalidWebhookUrl.class);
+        assertThatThrownBy(() -> strictGuard.validate("https://[fc00::1]/hook"))
+                .isInstanceOf(DomainException.InvalidWebhookUrl.class);
+        assertThatThrownBy(() -> strictGuard.validate("https://[fd12:3456::1]/hook"))
+                .isInstanceOf(DomainException.InvalidWebhookUrl.class);
+        assertThatThrownBy(() -> strictGuard.validate("https://user:pass@example.com/hook"))
+                .isInstanceOf(DomainException.InvalidWebhookUrl.class);
         assertThatThrownBy(() -> strictGuard.validate("http://example.com/webhook"))
                 .isInstanceOf(DomainException.InvalidWebhookUrl.class);
     }

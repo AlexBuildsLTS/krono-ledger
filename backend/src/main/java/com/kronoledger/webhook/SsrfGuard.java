@@ -7,6 +7,10 @@ import java.net.UnknownHostException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+/**
+ * Validates outbound webhook URLs against SSRF attacks by requiring HTTPS, rejecting embedded
+ * credentials, and blocking loopback, private, link-local, CGNAT, metadata, and IPv6 ULA ranges.
+ */
 @Component
 public class SsrfGuard {
 
@@ -27,6 +31,10 @@ public class SsrfGuard {
             uri = URI.create(rawUrl.trim());
         } catch (IllegalArgumentException ex) {
             throw new DomainException.InvalidWebhookUrl("Malformed webhook URL");
+        }
+
+        if (uri.getUserInfo() != null) {
+            throw new DomainException.InvalidWebhookUrl("Webhook URL must not contain embedded credentials");
         }
 
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
@@ -79,11 +87,13 @@ public class SsrfGuard {
         if (bytes.length == 4) {
             int b0 = bytes[0] & 0xFF;
             int b1 = bytes[1] & 0xFF;
-            // Carrier-grade NAT 100.64.0.0/10 & AWS/GCP/Azure metadata 169.254.0.0/16
-            if (b0 == 100 && b1 >= 64 && b1 <= 127) {
+            // Block "this network" 0.0.0.0/8, CGNAT 100.64.0.0/10, and cloud metadata 169.254.0.0/16.
+            if (b0 == 0 || (b0 == 100 && b1 >= 64 && b1 <= 127) || (b0 == 169 && b1 == 254)) {
                 return true;
             }
-            if (b0 == 169 && b1 == 254) {
+        } else if (bytes.length == 16) {
+            // Block IPv6 Unique Local Addresses (fc00::/7), which InetAddress.isSiteLocalAddress omits.
+            if ((bytes[0] & 0xFE) == 0xFC) {
                 return true;
             }
         }
